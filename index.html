@@ -287,28 +287,52 @@ const QUIET=2500,DEAF=12000;
 let rec=null,on=false,ending=false,base='',settled='',timer=0,micTurn=0;
 const field=()=>$('#ans')||$('#talk');
 const micState=(x,label)=>{on=x;const b=$('#mic');if(b){b.textContent=x?(label||'話してください（終わったら押す）'):'声で答える';b.classList.toggle('live',x)}};
-const micHelp=t=>{const h=$('#michelp');if(h){h.textContent=t||'';h.hidden=!t}};
+const micHelp=(t,btn)=>{const h=$('#michelp');if(h){h.textContent=t||'';h.hidden=!t;if(btn){const b=document.createElement('button');b.className='k full';b.style.margin='10px 0 0';b.dataset.a='asr';b.textContent=btn;h.append(b)}}};
 const KB='下の入力欄を押し、キーボードを英語にして、キーボードのマイクで話すこともできます。';
 const put=t=>{const i=field();if(!i||!on)return;i.value=t.trim();i.dispatchEvent(new Event('input',{bubbles:true}))};
 const wait=(ms,f)=>{clearTimeout(timer);const n=micTurn;timer=setTimeout(()=>n===micTurn&&f(),ms)};
 /* 画面が変わるとき：結果を待たずに止める */
-const micOff=()=>{if(!on)return;micTurn++;clearTimeout(timer);const r=rec;rec=null;ending=false;try{r?r.abort():dic?.stop()?.catch?.(()=>{})}catch{}micState(false)};
+const micOff=()=>{if(!on)return;micTurn++;clearTimeout(timer);const r=rec,c=cap;rec=cap=null;ending=false;try{c?c.kill():r?r.abort():dic?.stop()?.catch?.(()=>{})}catch{}micState(false)};
 const micFail=t=>{micOff();micHelp(t)};
 /* 話し終わり：最後の認識結果が届いてから答え合わせをする */
-const micEnd=()=>{if(!on)return;micTurn++;clearTimeout(timer);rec=null;ending=false;const has=!!field()?.value.trim();micState(false);if(!has)return micHelp('声を聞き取れませんでした。マイクに近づいて、もう一度押してください。'+KB);if(ui.v==='ses'&&!ui.ses.res)check()};
-const micDone=()=>{if(!on||ending)return;ending=true;micState(true,'聞き取っています…');wait(1800,()=>{const r=rec;micEnd();try{r?.abort()}catch{}});const n=micTurn;try{rec?rec.stop():dic?.stop().then(()=>n===micTurn&&micEnd(),()=>n===micTurn&&micEnd())}catch{micEnd()}};
+const micEnd=()=>{if(!on)return;micTurn++;clearTimeout(timer);rec=cap=null;ending=false;const has=!!field()?.value.trim();micState(false);if(!has)return micHelp('声を聞き取れませんでした。マイクに近づいて、もう一度押してください。'+KB);if(ui.v==='ses'&&!ui.ses.res)check()};
+const micDone=()=>{if(!on||ending)return;ending=true;if(cap){micState(true,'文字にしています…');wait(20000,()=>micFail('時間がかかりすぎました。もう一度押してください。'+KB));cap.finish();return}micState(true,'聞き取っています…');wait(1800,()=>{const r=rec;micEnd();try{r?.abort()}catch{}});const n=micTurn;try{rec?rec.stop():dic?.stop().then(()=>n===micTurn&&micEnd(),()=>n===micTurn&&micEnd())}catch{micEnd()}};
 const heard=(t,fin)=>{if(!on||rec)return;if(fin)settled+=' '+t;put(base+settled+(fin?'':' '+t));if(!ending)wait(QUIET,micDone)};
 const joinHeard=rs=>{let all='';for(const r of rs){const t=r[0].transcript.trim(),x=norm(t).join(' '),y=norm(all).join(' ');all=y&&(x===y||x.startsWith(y+' '))?t:(all+' '+t).trim()}return all};
-const micError={'not-allowed':'マイクが許可されていません。'+(IOS?'Safariのアドレス欄の左のボタンから、このサイトのマイクを「許可」にしてください。':'ブラウザの設定で、このサイトのマイクを許可してください。'),'service-not-allowed':IOS?'iPhoneの音声入力がオフのようです。「設定」→「一般」→「キーボード」で「音声入力」をオンにしてください。':'このブラウザでは音声入力を使えません。','audio-capture':'マイクを使えませんでした。通話や録音など、ほかのアプリを閉じてから押してください。',network:'通信できず、声を文字にできませんでした。電波のよい場所でもう一度押してください。'};
-const mic=()=>{if(on)return ending?0:micDone();micHelp('');base='';settled='';ending=false;const turn=++micTurn;first();try{speechSynthesis.cancel()}catch{}
+const micError={'not-allowed':'マイクが許可されていません。'+(/CriOS/.test(navigator.userAgent)?'iPhoneの「設定」→「アプリ」→「Chrome」で「マイク」をオンにし、ページを再読み込みしてください。':IOS?'アドレス欄の横のメニューから、このサイトのマイクを「許可」にしてください。':'ブラウザの設定で、このサイトのマイクを許可してください。'),'service-not-allowed':IOS?'iPhoneの音声入力がオフのようです。「設定」→「一般」→「キーボード」で「音声入力」をオンにしてください。':'このブラウザでは音声入力を使えません。','audio-capture':'マイクを使えませんでした。通話や録音など、ほかのアプリを閉じてから押してください。',network:'通信できず、声を文字にできませんでした。電波のよい場所でもう一度押してください。'};
+/* 端末内の音声認識：ブラウザの音声認識が使えない所（iPhoneのChromeなど）で使う */
+const UA=navigator.userAgent,OTHER=IOS&&/CriOS|FxiOS|EdgiOS|OPT\/|DuckDuckGo|GSA\//.test(UA),CANREC=!!(navigator.mediaDevices?.getUserMedia&&window.Worker&&window.WebAssembly&&(window.AudioContext||window.webkitAudioContext));
+let useLocal=CANREC&&(OTHER||!SR),cap=null;
+const asr={state:'none',w:null,jobs:{},n:0,flag(v){try{return v===undefined?localStorage.getItem('oncue-asr'):localStorage.setItem('oncue-asr',v)}catch{return null}}};
+const ASRMB=35,ASRCODE="import{pipeline,env}from'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';const P='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/ort-wasm-simd-threaded.';env.allowLocalModels=false;env.backends.onnx.wasm.wasmPaths={mjs:P+'mjs',wasm:P+'wasm'};env.backends.onnx.wasm.numThreads=1;const L={};let p;(async()=>{try{p=await pipeline('automatic-speech-recognition','onnx-community/moonshine-tiny-ONNX',{revision:'a6da1241cd305dcd64eab1edbd615f2bb9aabb95',device:'wasm',dtype:'q8',progress_callback:x=>{if(x.status==='progress'){L[x.file]=x.loaded;postMessage({got:Object.values(L).reduce((a,b)=>a+b,0)})}}});postMessage({ready:1})}catch(e){postMessage({fail:String(e)})}})();onmessage=async e=>{try{postMessage({id:e.data.id,text:(await p(e.data.a)).text})}catch(x){postMessage({id:e.data.id,err:String(x)})}}";
+const asrAsk=lead=>{useLocal=true;micHelp((lead||'')+(asr.flag()==='busy'?'前回は準備の途中で止まりました。もう一度試せます。':'')+`最初に1回だけ、声を文字にするデータ（約${ASRMB}MB）をダウンロードします。Wi-Fiがおすすめです。声はこの端末の中だけで文字にします。`,'ダウンロードして声を使う')};
+const asrLoad=()=>{if(asr.state!=='none')return;asr.state='loading';asr.flag('busy');micHelp('声の準備をしています…');
+  const bad=()=>{asr.w?.terminate();asr.w=null;asr.state='none';for(const k in asr.jobs)asr.jobs[k](null);asr.jobs={};if(!on)micHelp('声の準備ができませんでした。通信を確かめて、もう一度押してください。'+KB)};
+  try{const u=URL.createObjectURL(new Blob([ASRCODE],{type:'text/javascript'}));asr.w=new Worker(u,{type:'module'})}catch{return bad()}
+  asr.w.onerror=bad;asr.w.onmessage=({data:d})=>{if(d.got)micHelp(`声の準備をしています… ${Math.min(99,Math.round(d.got/321000))}%`);else if(d.ready){asr.state='ready';asr.flag('ok');micHelp('準備ができました。「声で答える」を押して話してください。')}else if(d.fail)bad();else if(d.id){asr.jobs[d.id]?.(d.err?null:d.text);delete asr.jobs[d.id]}}};
+const asrText=a=>new Promise(r=>{if(asr.state!=='ready')return r(null);const id=++asr.n;asr.jobs[id]=r;asr.flag('busy');asr.w.postMessage({id,a},[a.buffer])}).then(t=>{if(asr.state==='ready')asr.flag('ok');return t});
+const to16k=async(chunks,rate)=>{let n=0;for(const c of chunks)n+=c.length;const all=new Float32Array(n);n=0;for(const c of chunks){all.set(c,n);n+=c.length}
+  const O=window.OfflineAudioContext||window.webkitOfflineAudioContext,o=new O(1,Math.ceil(all.length/rate*16000),16000),b=o.createBuffer(1,all.length,rate),s=o.createBufferSource();b.copyToChannel(all,0);s.buffer=b;s.connect(o.destination);s.start();return(await o.startRendering()).getChannelData(0).slice()};
+const localMic=(turn,deaf)=>{const mine=()=>turn===micTurn,X=window.AudioContext||window.webkitAudioContext,ctx=new X();ctx.resume?.();let stream=null,node=null,dead=false,chunks=[],spoke=0,last=0,peak=0,floor=.01,started=0;
+  const kill=()=>{if(dead)return;dead=true;if(node)node.onaudioprocess=null;stream?.getTracks().forEach(t=>t.stop());ctx.close?.().catch?.(()=>{})};
+  cap={kill,async finish(){const rate=ctx.sampleRate;kill();let t='';if(chunks.length&&(spoke>1||peak>.01)){try{const w=await to16k(chunks,rate);for(const pad of [.8,1.3,.3]){const x=new Float32Array(w.length+Math.round(pad*16000));x.set(w);t=await asrText(x);if(t===null||t.trim())break}}catch{t=null}}if(!mine())return;if(t===null)return micFail('声を文字にできませんでした。もう一度押してください。'+KB);put(t);micEnd()}};
+  micState(true,'マイクを準備中…');
+  navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}}).then(async s=>{stream=s;if(dead||!mine()){s.getTracks().forEach(t=>t.stop());return}
+    await ctx.resume?.();const src=ctx.createMediaStreamSource(s),mute=ctx.createGain();mute.gain.value=0;node=ctx.createScriptProcessor(4096,1,1);src.connect(node);node.connect(mute);mute.connect(ctx.destination);started=Date.now();micState(true);
+    node.onaudioprocess=e=>{const d=new Float32Array(e.inputBuffer.getChannelData(0)),now=Date.now();let q=0;for(const v of d)q+=v*v;const r=Math.sqrt(q/d.length);peak=Math.max(peak,r);const loud=r>Math.max(.012,floor*2.5);if(!loud)floor=floor*.9+r*.1;
+      chunks.push(d);if(loud){spoke++;last=now}else if(!spoke&&chunks.length>8)chunks.shift();
+      if(spoke>1&&now-last>1800||now-started>20000)micDone();else if(!spoke&&now-started>DEAF)deaf()}})
+  .catch(e=>{if(!mine())return kill();micFail((e?.name==='NotAllowedError'||e?.name==='SecurityError'?micError['not-allowed']:micError['audio-capture'])+KB)})};
+const mic=()=>{if(on)return ending?0:micDone();if(useLocal&&!dic&&asr.state!=='ready'){if(asr.state==='none')asr.flag()==='ok'?asrLoad():asrAsk();return}micHelp('');base='';settled='';ending=false;const turn=++micTurn;first();try{speechSynthesis.cancel()}catch{}
   const i=field();if(i&&ui.v==='ses'){i.value='';ui.ses.draft=''}
-  const deaf=()=>micFail((APP&&IOS?'ホーム画面から開くと、iPhoneのマイクが反応しないことがあります。Safariで同じページを開いてください。':'声が届いていないようです。もう一度押してください。')+KB);
+  const deaf=()=>{if(APP&&IOS&&CANREC&&!useLocal){micOff();return asrAsk('この開き方では、iPhoneの音声認識が反応しませんでした。')}micFail((APP&&IOS?'ホーム画面から開くと、iPhoneのマイクが反応しないことがあります。Safariで同じページを開いてください。':'声が届いていないようです。もう一度押してください。')+KB)};
   if(dic){micState(true);wait(DEAF,deaf);dic.start().catch(e=>{if(turn===micTurn)micFail(e?.code==='not_granted'?micError['not-allowed']:'音声入力を始められませんでした。もう一度押してください。')});return}
+  if(useLocal){try{localMic(turn,deaf)}catch{micFail(micError['audio-capture']+KB)}return}
   if(!SR)return micHelp('このブラウザでは音声入力を使えません。'+KB);
   try{const r=rec=new SR(),mine=()=>turn===micTurn;r.lang='en-US';r.interimResults=true;r.continuous=!/Android/.test(navigator.userAgent);
     r.onstart=()=>{if(mine()&&!ending)micState(true)};
     r.onresult=e=>{if(!mine())return;put(joinHeard(e.results));if(!ending)wait(QUIET,micDone)};
-    r.onerror=e=>{if(!mine()||e.error==='aborted'||e.error==='no-speech')return;micFail((micError[e.error]||'音声入力が止まりました。もう一度押してください。')+KB)};
+    r.onerror=e=>{if(!mine()||e.error==='aborted'||e.error==='no-speech')return;if(CANREC&&(e.error==='service-not-allowed'||e.error==='network')){micOff();return asrAsk('このブラウザの音声認識が使えませんでした。')}micFail((micError[e.error]||'音声入力が止まりました。もう一度押してください。')+KB)};
     r.onend=()=>{if(mine())micEnd()};
     micState(true,'マイクを準備中…');wait(DEAF,deaf);r.start()}catch{micFail('音声入力を始められませんでした。もう一度押してください。'+KB)}};
 
@@ -320,7 +344,7 @@ const begin=()=>{const size={5:8,10:16,15:24}[st.set.min],d=due(),f=fresh();let 
   if(!old.length&&!nw.length)return toast('このレベルのフレーズはすべて学習済みです。');
   const voice=document.body.classList.contains('voice'),q=[],mk=(p,isNew)=>{const n=st.cards[p.id]?.n||0;return{id:p.id,k:n%p.s.length,isNew,mode:!isNew&&voice&&n%3===2?'listen':'say'}};
   while(old.length||nw.length){q.push(...old.splice(0,2).map(p=>mk(p,false)));if(nw.length)q.push(mk(nw.shift(),true))}
-  ui.ses={q,i:0,t0:Date.now(),ms:0,hint:0,draft:'',res:null,done:[]};ui.v='ses';render()};
+  ui.ses={q,i:0,t0:Date.now(),ms:0,hint:0,draft:'',res:null,done:[]};ui.v='ses';render();if(useLocal&&!dic&&asr.flag()==='ok')asrLoad()};
 const check=skip=>{const s=ui.ses,q=cur();if(!s||s.res)return;const i=$('#ans');s.draft=i.value.trim();if(!skip&&!s.draft)return toast('英語で答えるか「わからない」を押してください。');
   first();micOff();const x=find(q.id).s[q.k],c=compare(x.en,skip?'':s.draft);
   s.res={r:c.r,miss:c.miss,gaps:c.gaps,a:c.a,skip:!!skip,g:c.r<.6?0:c.r<1||s.hint||s.second?1:s.ms<6000?3:2};render();if(document.body.classList.contains('voice'))setTimeout(()=>ui.ses===s&&s.res&&!on&&speak(x.en),450);if(ai&&!skip&&c.r<1)judge()};
@@ -392,7 +416,7 @@ const A={
 nav(v){micOff();ui.v=v;render()},
 set(v,b){st.set={...st.set,[b.dataset.k]:+v,t:Date.now()};save();render()},
 begin,resume(){ui.v='ses';if(!ui.ses.res)Object.assign(ui.ses,{t0:Date.now(),ms:0});render()},
-mic,check(){check()},skip(){check(true)},next,
+mic,asr(){asrLoad()},check(){check()},skip(){check(true)},next,
 hint(){first();ui.ses.draft=$('#ans').value;ui.ses.hint++;micOff();render()},
 play(){const q=cur();speak(find(q.id).s[q.k].en)},slow(){const q=cur();speak(find(q.id).s[q.k].en,.7)},
 gr(v){ui.ses.res.g=+v;render()},again,
@@ -411,7 +435,7 @@ document.addEventListener('input',e=>{if(e.target.id==='ans'){first();ui.ses.dra
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.id==='ans'){e.preventDefault();check()}});
 
 const flag=(c,x)=>document.body.classList.toggle(c,!!x);
-flag('voice','speechSynthesis'in window);flag('mic',SR);
+flag('voice','speechSynthesis'in window);flag('mic',SR||CANREC);
 const start=d=>{if(d&&d.ui&&V[d.ui.v]){ui=d.ui;if(ui.chat&&!ui.chat.m.length)ui.chat=null}render()};
 window.claude?.hot?.snapshot?.(()=>({ui}));
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
